@@ -52,7 +52,7 @@ if __name__ == '__main__':
     prompt: str = "你最近有没有看过什么有趣的电影？"
 
     # SFT Test
-    response = model.chat(prompt, tokenizer, repetition_penalty=1.2, top_k=40, max_tokens=512)
+    response, _ = model.chat(prompt, tokenizer, repetition_penalty=1.2, top_k=40, max_tokens=512)
     console.print("Prompt:")
     console.print(prompt)
     console.print("Response:")

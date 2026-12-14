@@ -2,11 +2,10 @@ from minisnail.debug import console, DEBUG, LossMonitor
 from minisnail.functions import cross_entropy_loss, cosine_schedule, gradient_clipping
 from minisnail.config import SnailConfig, DEFAULT_CONFIG
 from minisnail.model import init_model
-from minisnail.dataset import get_dataloader
+from minisnail.dataset import get_dataloader, PretrainDataset
 from minisnail.util import setup_seed
 import torch
 from typing import IO, BinaryIO
-import numpy as np
 import os
 import time
 import random
@@ -124,10 +123,8 @@ def train_lm(config: SnailConfig = DEFAULT_CONFIG, wandb_run = None, checkpoint 
     train_loader = get_dataloader(
         train_data_path, block_size=context_length, batch_size=batch_size,
     )
-    valid_loader = get_dataloader(
-        valid_data_path, block_size=context_length, batch_size=batch_size,
-        shuffle=False, drop_last=False,
-    )
+    valid_dataset = PretrainDataset(valid_data_path, block_size=context_length)
+    console.print(f"[Validation] num_samples: {len(valid_dataset)}")
 
     steps_per_epoch = len(train_loader)
     total_steps = steps_per_epoch * epochs
@@ -231,17 +228,14 @@ def train_lm(config: SnailConfig = DEFAULT_CONFIG, wandb_run = None, checkpoint 
                 if global_step % valid_interval == 0:
                     model.eval()
                     with torch.no_grad():
-                        val_losses = []
-                        # 随机采样 valid batches，避免固定取数据集开头造成的偏置
-                        valid_indices = random.sample(range(len(valid_loader)), min(20, len(valid_loader)))
-                        for vi in valid_indices:
-                            inputs_val, targets_val = valid_loader.dataset[vi]
-                            inputs_val, targets_val = inputs_val.unsqueeze(0).to(device), targets_val.unsqueeze(0).to(device)
-                            with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                                val_logits = model(inputs_val)
-                            val_loss = cross_entropy_loss(val_logits, targets_val)
-                            val_losses.append(val_loss.item())
-                        val_loss_mean = np.mean(val_losses)
+                        # 在整个验证集上随机采样，避免只验证数据集开头的一段
+                        val_count = min(20, len(valid_dataset))
+                        valid_indices = random.sample(range(len(valid_dataset)), val_count)
+                        inputs_val = torch.stack([valid_dataset[i][0] for i in valid_indices]).to(device)
+                        targets_val = torch.stack([valid_dataset[i][1] for i in valid_indices]).to(device)
+                        with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                            val_logits = model(inputs_val)
+                        val_loss_mean = cross_entropy_loss(val_logits, targets_val).item()
                         is_min_loss = valid_loss_monitor.add_loss(global_step, val_loss_mean)
                         console.print(f"VALID mean loss: {val_loss_mean:.4f}")
 
@@ -263,22 +257,13 @@ def train_lm(config: SnailConfig = DEFAULT_CONFIG, wandb_run = None, checkpoint 
                 f"Time: {epoch_time:.1f} min"
             )
 
-    except AssertionError as e:
-        console.print(f"AssertionError at global_step {global_step} / {total_steps}: {e}")
-        console.print(f"Max token ID: {inputs.max()}")
-        console.print(f"Max token ID: {targets.max()}")
-        save_checkpoint(model, optimizer, global_step, epoch, wandb_run, os.path.join(save_model_dir, "checkpoint.pt"))
-        console.print(f"Checkpoint saved at global_step {global_step} / {total_steps}")
-        console.print("="*50)
-        return
-    except KeyboardInterrupt:
-        console.print(f"KeyboardInterrupt at global_step {global_step} / {total_steps}")
-        save_checkpoint(model, optimizer, global_step, epoch, wandb_run, os.path.join(save_model_dir, "checkpoint.pt"))
-        console.print(f"Checkpoint saved at global_step {global_step} / {total_steps}")
-        console.print("="*50)
-        return
-    except Exception as e:
-        console.print(f"Error at global_step {global_step} / {total_steps}: {e}")
+    except (KeyboardInterrupt, Exception) as e:
+        if isinstance(e, KeyboardInterrupt):
+            console.print(f"KeyboardInterrupt at global_step {global_step} / {total_steps}")
+        else:
+            console.print(f"Error at global_step {global_step} / {total_steps}: {e!r}")
+            console.print_exception()
+
         save_checkpoint(model, optimizer, global_step, epoch, wandb_run, os.path.join(save_model_dir, "checkpoint.pt"))
         console.print(f"Checkpoint saved at global_step {global_step} / {total_steps}")
         console.print("="*50)
