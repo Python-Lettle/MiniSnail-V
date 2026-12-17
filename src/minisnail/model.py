@@ -108,7 +108,9 @@ class RotaryPositionalEmbedding(nn.Module):
         x1_rot = cos * x1 - sin * x2
         x2_rot = sin * x1 + cos * x2
         result = torch.stack((x1_rot, x2_rot), dim=-1).flatten(-2)
-        return result
+        # FP32 trigonometric buffers promote the rotation under autocast.
+        # SDPA requires the rotated Q/K and projected V to share a dtype.
+        return result.to(dtype=x.dtype)
 
 class MultiHeadSelfAttention(nn.Module):
     def __init__(self, d_model: int, num_heads: int, rope_embedding=None, device=None, dtype=None):
